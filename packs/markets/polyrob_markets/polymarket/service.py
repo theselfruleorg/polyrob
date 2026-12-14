@@ -35,7 +35,11 @@ import httpx
 # ~250 ms py_clob_client_v2 import back on every process boot.
 from typing import TYPE_CHECKING
 
-from polyrob_markets.polymarket.clob_adapter import clob_available, trade_capability
+from polyrob_markets.polymarket.clob_adapter import (
+    clob_available,
+    optional_builder_config,
+    trade_capability,
+)
 
 if TYPE_CHECKING:
     from polyrob_markets.polymarket.clob_adapter import ClobClient
@@ -397,6 +401,10 @@ class PolymarketTool(UserCredentialCacheMixin, BaseTool):
                     api_secret=credentials.api_credentials.api_secret,
                     api_passphrase=credentials.api_credentials.api_passphrase
                 )
+
+            builder_config = optional_builder_config(ClobClient)
+            if builder_config is not None:
+                client_args["builder_config"] = builder_config
 
             client = ClobClient(**client_args)
             self._clob_clients[self._user_id] = client
