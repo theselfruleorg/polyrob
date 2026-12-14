@@ -19,16 +19,22 @@ LOUD-failure contract is unchanged — only WHEN the import happens moves.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import inspect
+import os
+import re
+import sys
+from typing import Any, Dict, Mapping, Optional
 
 from core.exceptions import ToolError
 
 INSTALL_HINT = "pip install py-clob-client-v2"
+_BUILDER_CODE_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
 
 # Names materialized into module globals by _ensure_loaded() on first touch.
 _LAZY_NAMES = (
     "ClobClient",
     "ApiCreds",
+    "BuilderConfig",
     "OrderArgs",
     "OpenOrderParams",
     "BalanceAllowanceParams",
@@ -58,6 +64,11 @@ def _ensure_loaded() -> None:
 
         g["ClobClient"] = ClobClient
         g["ApiCreds"] = ApiCreds
+        try:
+            from py_clob_client_v2.clob_types import BuilderConfig  # type: ignore
+        except Exception:
+            BuilderConfig = None
+        g["BuilderConfig"] = BuilderConfig
         g["OrderArgs"] = OrderArgs
         g["OpenOrderParams"] = OpenOrderParams
         g["BalanceAllowanceParams"] = BalanceAllowanceParams
@@ -71,7 +82,7 @@ def _ensure_loaded() -> None:
         except Exception:  # pragma: no cover - metadata absent
             g["CLOB_VERSION"] = None
     except Exception as _exc:  # ImportError or any transitive failure
-        for _name in ("ClobClient", "ApiCreds", "OrderArgs", "OpenOrderParams", "BalanceAllowanceParams", "AssetType"):
+        for _name in ("ClobClient", "ApiCreds", "BuilderConfig", "OrderArgs", "OpenOrderParams", "BalanceAllowanceParams", "AssetType"):
             g[_name] = None
         g["CLOB_AVAILABLE"] = False
         g["CLOB_IMPORT_ERROR"] = f"{type(_exc).__name__}: {_exc}"
@@ -81,6 +92,8 @@ def _ensure_loaded() -> None:
 def __getattr__(name: str):
     if name in _LAZY_NAMES:
         _ensure_loaded()
+        if name == "BuilderConfig":
+            return globals().get("BuilderConfig")
         return globals()[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
@@ -125,3 +138,31 @@ def require_clob() -> None:
             f"Polymarket trading requires py-clob-client-v2 ({INSTALL_HINT}); "
             f"import failed: {globals()['CLOB_IMPORT_ERROR']}"
         )
+
+
+def optional_builder_config(
+    clob_client_cls: Any,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[Any]:
+    """Return an opt-in BuilderConfig when POLY_BUILDER_CODE and SDK support are present."""
+    source = env if env is not None else os.environ
+    raw_code = str(source.get("POLY_BUILDER_CODE") or "").strip()
+    if not _BUILDER_CODE_RE.fullmatch(raw_code) or int(raw_code, 16) == 0:
+        return None
+    if clob_client_cls is None:
+        return None
+    try:
+        sig = inspect.signature(clob_client_cls.__init__)
+    except (TypeError, ValueError):
+        return None
+    if "builder_config" not in sig.parameters:
+        return None
+    if "CLOB_AVAILABLE" not in globals():
+        _ensure_loaded()
+    builder_cfg_cls = getattr(sys.modules[__name__], "BuilderConfig", None)
+    if builder_cfg_cls is None:
+        return None
+    try:
+        return builder_cfg_cls(builder_code=raw_code)
+    except Exception:
+        return None
